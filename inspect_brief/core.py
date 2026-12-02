@@ -36,6 +36,11 @@ _URI_CREDENTIALS_ERROR = (
 )
 # An explicit scheme after fsspec's separator starts another URI.
 _URI_CHAIN_SEPARATOR: re.Pattern[str] = re.compile(r"::(?=[a-zA-Z][a-zA-Z0-9+.-]*://)")
+# Userinfo with a colon, matched as text because an unescaped / in a password
+# ends urlsplit's netloc early. It runs to the last @, which may over-redact.
+_COLON_USERINFO: re.Pattern[str] = re.compile(
+    r"(?P<prefix>[^:/?#]+://)[^@/?#]*:[^?#]*@",
+)
 # adlfs uses the text before @ as the container on public Azure storage hosts.
 _AZURE_CONTAINER_URI: re.Pattern[str] = re.compile(
     r"(?:az|abfss?)://"
@@ -278,13 +283,20 @@ def _redact_log_source(log_file: str) -> str:
         if parsed is None:
             continue
         netloc = parsed.netloc
-        has_credential_userinfo = (
+        colon_userinfo = (
+            None if parsed.scheme == "file" else _COLON_USERINFO.match(component)
+        )
+        has_credential_userinfo = colon_userinfo is not None or (
             "@" in netloc and _AZURE_CONTAINER_URI.match(component) is None
         )
         if not (has_credential_userinfo or "?" in component or "#" in component):
             continue
         if len(components) > 1:
             return "<redacted log URI>"
+        if colon_userinfo is not None and "@" not in netloc:
+            # Part of the password sits in urlsplit's path, so drop it as text.
+            remainder = re.split(r"[?#]", component[colon_userinfo.end() :], maxsplit=1)
+            return colon_userinfo["prefix"] + remainder[0]
         if has_credential_userinfo:
             netloc = netloc.rpartition("@")[2]
         return urlunsplit(parsed._replace(netloc=netloc, query="", fragment=""))

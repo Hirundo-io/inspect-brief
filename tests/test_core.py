@@ -450,6 +450,7 @@ def test_load_logs_decodes_file_uri_before_validation_and_reading(
         "abfs://run-logs@storageaccount.dfs.core.windows.net/run.eval",
         "abfss://run-logs@storageaccount.dfs.core.windows.net/run.eval",
         "az://run-logs@storageaccount.blob.core.windows.net/run.eval",
+        "hf://datasets/org/repo@main/run.eval",
     ],
 )
 def test_load_logs_preserves_and_deduplicates_remote_uris(
@@ -512,10 +513,25 @@ def test_load_logs_does_not_overwrite_json_input_when_exporting_sidecars(
         ("log_files", "Could not load 1 Inspect log"),
     ],
 )
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param(
+            "https://alice:password@example.com/logs/run.eval?token=secret#private",
+            id="userinfo-query-fragment",
+        ),
+        # The / in the password ends urlsplit's netloc before the @.
+        pytest.param(
+            "https://alice:hunter2/xyzzy@example.com/logs/run.eval",
+            id="slash-in-password",
+        ),
+    ],
+)
 def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
     caplog: pytest.LogCaptureFixture,
     location_kind: Literal["log_dir", "log_files"],
     expected_error: str,
+    location: str,
 ) -> None:
     """Keep credentials away from the real Inspect and fsspec debug logs.
 
@@ -523,7 +539,6 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
     real lister and reader stay in place and the capture covers their records
     as well as Inspect Brief's own.
     """
-    location = "https://alice:password@example.com/logs/run.eval?token=secret#private"
 
     def load() -> None:
         if location_kind == "log_dir":
@@ -538,7 +553,8 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
         load()
 
     diagnostics = f"{caplog.text}\n{error.value}\n{error.value.__cause__}"
-    for secret in ("alice", "password", "token", "secret", "private"):
+    secrets = ("alice", "password", "hunter2", "xyzzy", "token", "secret", "private")
+    for secret in secrets:
         assert secret not in diagnostics
     if location_kind == "log_files":
         # The failed source is still named, with its secrets stripped.
@@ -590,6 +606,18 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
             "does not accept a log URI",
             "https://storageaccount.dfs.core.windows.net/run.eval",
             id="azure-host-with-https-userinfo",
+        ),
+        pytest.param(
+            "s3://AKIAEXAMPLE:placeholder/x@bucket/run.eval",
+            "does not accept a log URI",
+            "s3://bucket/run.eval",
+            id="slash-in-password",
+        ),
+        pytest.param(
+            "simplecache::s3://AKIAEXAMPLE:placeholder/x@bucket/run.eval",
+            "does not accept a log URI",
+            "<redacted log URI>",
+            id="chained-slash-in-password",
         ),
     ],
 )
