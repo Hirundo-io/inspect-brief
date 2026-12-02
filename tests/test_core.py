@@ -450,7 +450,11 @@ def test_load_logs_decodes_file_uri_before_validation_and_reading(
         "abfs://run-logs@storageaccount.dfs.core.windows.net/run.eval",
         "abfss://run-logs@storageaccount.dfs.core.windows.net/run.eval",
         "az://run-logs@storageaccount.blob.core.windows.net/run.eval",
+        "az://run-logs@storageaccount.blob.core.chinacloudapi.cn/run.eval",
+        "abfs://run-logs@storageaccount.dfs.core.usgovcloudapi.net/run.eval",
         "hf://datasets/org/repo@main/run.eval",
+        "https://logs.example.test:8443/team@nightly/run.eval",
+        "https://localhost:8443/team@nightly/run.eval",
     ],
 )
 def test_load_logs_preserves_and_deduplicates_remote_uris(
@@ -557,8 +561,6 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
     for secret in secrets:
         assert secret not in diagnostics
     if location_kind == "log_files":
-        # The failed source is still named, with its secrets stripped.
-        assert "https://example.com/logs/run.eval" in diagnostics
         assert "does not accept a log URI" in str(error.value.__cause__)
 
 
@@ -610,8 +612,39 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
         pytest.param(
             "s3://AKIAEXAMPLE:placeholder/x@bucket/run.eval",
             "does not accept a log URI",
-            "s3://bucket/run.eval",
+            "<redacted log URI>",
             id="slash-in-password",
+        ),
+        pytest.param(
+            "https://user:placeholder?x@example.test/run.eval",
+            "does not accept a log URI",
+            "<redacted log URI>",
+            id="question-mark-in-password",
+        ),
+        pytest.param(
+            "https://user:placeholder#x@example.test/run.eval",
+            "does not accept a log URI",
+            "<redacted log URI>",
+            id="hash-in-password",
+        ),
+        # Before its / the userinfo reads as host:port, but its host is undotted.
+        pytest.param(
+            "https://user:8443/placeholder@example.test/run.eval",
+            "does not accept a log URI",
+            "<redacted log URI>",
+            id="numeric-password-prefix",
+        ),
+        pytest.param(
+            "https://user.name:8443?placeholder@example.test/run.eval",
+            "does not accept a log URI",
+            "<redacted log URI>",
+            id="dotted-user-numeric-password-prefix",
+        ),
+        pytest.param(
+            "https://placeholder.example.test:99999/x@example.test/run.eval",
+            "does not accept a log URI",
+            "<redacted log URI>",
+            id="out-of-range-port",
         ),
         pytest.param(
             "simplecache::s3://AKIAEXAMPLE:placeholder/x@bucket/run.eval",

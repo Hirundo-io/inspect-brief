@@ -36,16 +36,19 @@ _URI_CREDENTIALS_ERROR = (
 )
 # An explicit scheme after fsspec's separator starts another URI.
 _URI_CHAIN_SEPARATOR: re.Pattern[str] = re.compile(r"::(?=[a-zA-Z][a-zA-Z0-9+.-]*://)")
-# Userinfo with a colon, matched as text because an unescaped / in a password
-# ends urlsplit's netloc early. It runs to the last @, which may over-redact.
-_COLON_USERINFO: re.Pattern[str] = re.compile(
-    r"(?P<prefix>[^:/?#]+://)[^@/?#]*:[^?#]*@",
+_REDACTED_LOG_URI = "<redacted log URI>"
+_MAX_PORT = 65535
+# A dotted host or localhost with a TCP port, as opposed to `user:password`.
+_HOST_PORT: re.Pattern[str] = re.compile(
+    r"(?:localhost|[^:@]*\.[^:@]*):(?P<port>[0-9]{1,5})",
 )
-# adlfs uses the text before @ as the container on public Azure storage hosts.
+# adlfs uses the text before @ as the container on Azure's public, China, and
+# US Government storage hosts.
 _AZURE_CONTAINER_URI: re.Pattern[str] = re.compile(
     r"(?:az|abfss?)://"
     r"(?=[a-z0-9-]{3,63}@)[a-z0-9]+(?:-[a-z0-9]+)*@"
-    r"[a-z0-9]{3,24}\.(?:blob|dfs)\.core\.windows\.net(?=[/?#]|\Z)",
+    r"[a-z0-9]{3,24}\.(?:blob|dfs)\.core\."
+    r"(?:windows\.net|chinacloudapi\.cn|usgovcloudapi\.net)(?=[/?#]|\Z)",
 )
 
 
@@ -267,6 +270,26 @@ def _resolve_file_uri_path(log_file: str) -> Path:
     return _resolve_log_path(str(_file_uri_to_path(log_file)))
 
 
+def _has_userinfo(component: str, parsed: SplitResult) -> bool:
+    """Report whether a single URI carries userinfo that may hold credentials.
+
+    Args:
+        component: One URI of a log source, without fsspec chaining.
+        parsed: The split form of ``component``.
+
+    Returns:
+        Whether the URI names a user or password, excluding an Azure container.
+    """
+    if "@" in parsed.netloc:
+        return _AZURE_CONTAINER_URI.match(component) is None
+    if parsed.scheme == "file" or ":" not in parsed.netloc or "@" not in component:
+        return False
+    # An unescaped /, ? or # in a password ends urlsplit's netloc before the @,
+    # leaving `user:password-prefix`, which can also read as host:port.
+    host_port = _HOST_PORT.fullmatch(parsed.netloc)
+    return host_port is None or int(host_port["port"]) > _MAX_PORT
+
+
 def _redact_log_source(log_file: str) -> str:
     """Remove credentials from every URI in a log source.
 
@@ -283,21 +306,14 @@ def _redact_log_source(log_file: str) -> str:
         if parsed is None:
             continue
         netloc = parsed.netloc
-        colon_userinfo = (
-            None if parsed.scheme == "file" else _COLON_USERINFO.match(component)
-        )
-        has_credential_userinfo = colon_userinfo is not None or (
-            "@" in netloc and _AZURE_CONTAINER_URI.match(component) is None
-        )
-        if not (has_credential_userinfo or "?" in component or "#" in component):
+        has_userinfo = _has_userinfo(component, parsed)
+        if not (has_userinfo or "?" in component or "#" in component):
             continue
-        if len(components) > 1:
-            return "<redacted log URI>"
-        if colon_userinfo is not None and "@" not in netloc:
-            # Part of the password sits in urlsplit's path, so drop it as text.
-            remainder = re.split(r"[?#]", component[colon_userinfo.end() :], maxsplit=1)
-            return colon_userinfo["prefix"] + remainder[0]
-        if has_credential_userinfo:
+        # An @ past the netloc may close a password that urlsplit cut short,
+        # so its authority cannot be shown safely.
+        if len(components) > 1 or component.count("@") > netloc.count("@"):
+            return _REDACTED_LOG_URI
+        if has_userinfo:
             netloc = netloc.rpartition("@")[2]
         return urlunsplit(parsed._replace(netloc=netloc, query="", fragment=""))
     return log_file
