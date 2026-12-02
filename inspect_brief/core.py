@@ -333,11 +333,12 @@ def _display_log_source(log_file: str) -> str:
 
 
 def _reject_uri_credentials(log_location: str) -> None:
-    """Reject a log location whose URI carries credentials.
+    """Reject a log location whose well-formed URI carries credentials.
 
     Inspect and fsspec log the locations they read and list at DEBUG before
     Inspect Brief sees any result, so a URI carrying credentials must never
-    reach them.
+    reach them. This is a guard, not a scrubber: a malformed URI whose password
+    reads as a port, such as ``user:1234/rest@host``, still gets through.
 
     Args:
         log_location: Local path or URI of a log or log directory.

@@ -76,7 +76,10 @@ At least one of ``--log-dir`` or ``--log-files`` is required:
   A URI must not carry credentials, such as ``user:password@`` or a presigned
   URL's query token, because Inspect logs every location it reads. Supply
   provider credentials through the environment instead, for example
-  ``AWS_ACCESS_KEY_ID`` for ``s3://`` sources.
+  ``AWS_ACCESS_KEY_ID`` for ``s3://`` sources. The check rejects credentials in
+  a well-formed URI but cannot catch every malformed one: in
+  ``https://user:1234/rest@host/run.eval`` the password's ``1234`` reads as a
+  port. Keep credentials out of the URI entirely.
 - Supplying both combines the discovered and explicit logs and removes
   duplicates.
 
