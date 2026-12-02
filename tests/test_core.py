@@ -454,7 +454,8 @@ def test_load_logs_decodes_file_uri_before_validation_and_reading(
         "abfs://run-logs@storageaccount.dfs.core.usgovcloudapi.net/run.eval",
         "hf://datasets/org/repo@main/run.eval",
         "https://logs.example.test:8443/team@nightly/run.eval",
-        "https://localhost:8443/team@nightly/run.eval",
+        "http://logs:8080/team@nightly/run.eval",
+        "https://[::1]:8443/team@nightly/run.eval",
     ],
 )
 def test_load_logs_preserves_and_deduplicates_remote_uris(
@@ -604,6 +605,12 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
             id="azure-lookalike-host",
         ),
         pytest.param(
+            "az://pl@storageaccount.blob.core.windows.net/run.eval",
+            "does not accept a log URI",
+            "az://storageaccount.blob.core.windows.net/run.eval",
+            id="azure-short-container",
+        ),
+        pytest.param(
             "https://placeholder@storageaccount.dfs.core.windows.net/run.eval",
             "does not accept a log URI",
             "https://storageaccount.dfs.core.windows.net/run.eval",
@@ -626,19 +633,6 @@ def test_load_logs_rejects_uri_credentials_before_inspect_reads_them(
             "does not accept a log URI",
             "<redacted log URI>",
             id="hash-in-password",
-        ),
-        # Before its / the userinfo reads as host:port, but its host is undotted.
-        pytest.param(
-            "https://user:8443/placeholder@example.test/run.eval",
-            "does not accept a log URI",
-            "<redacted log URI>",
-            id="numeric-password-prefix",
-        ),
-        pytest.param(
-            "https://user.name:8443?placeholder@example.test/run.eval",
-            "does not accept a log URI",
-            "<redacted log URI>",
-            id="dotted-user-numeric-password-prefix",
         ),
         pytest.param(
             "https://placeholder.example.test:99999/x@example.test/run.eval",
@@ -672,6 +666,13 @@ def test_load_logs_excludes_unsafe_uri_details_from_diagnostics(
     assert expected_cause in str(error.value.__cause__)
     assert expected_source in str(error.value)
     assert "placeholder" not in f"{caplog.text}\n{error.value}\n{error.value.__cause__}"
+
+
+def test_load_logs_reads_drive_colon_in_file_uri_as_a_path() -> None:
+    with pytest.raises(ValueError, match="Could not load 1 Inspect log") as error:
+        load_logs(log_files="file://C:/runs/team@nightly/run.eval", fail_on_error=True)
+
+    assert isinstance(error.value.__cause__, FileNotFoundError)
 
 
 def test_load_logs_skips_unresolvable_paths_and_continues(

@@ -37,11 +37,6 @@ _URI_CREDENTIALS_ERROR = (
 # An explicit scheme after fsspec's separator starts another URI.
 _URI_CHAIN_SEPARATOR: re.Pattern[str] = re.compile(r"::(?=[a-zA-Z][a-zA-Z0-9+.-]*://)")
 _REDACTED_LOG_URI = "<redacted log URI>"
-_MAX_PORT = 65535
-# A dotted host or localhost with a TCP port, as opposed to `user:password`.
-_HOST_PORT: re.Pattern[str] = re.compile(
-    r"(?:localhost|[^:@]*\.[^:@]*):(?P<port>[0-9]{1,5})",
-)
 # adlfs uses the text before @ as the container on Azure's public, China, and
 # US Government storage hosts.
 _AZURE_CONTAINER_URI: re.Pattern[str] = re.compile(
@@ -285,9 +280,12 @@ def _has_userinfo(component: str, parsed: SplitResult) -> bool:
     if parsed.scheme == "file" or ":" not in parsed.netloc or "@" not in component:
         return False
     # An unescaped /, ? or # in a password ends urlsplit's netloc before the @,
-    # leaving `user:password-prefix`, which can also read as host:port.
-    host_port = _HOST_PORT.fullmatch(parsed.netloc)
-    return host_port is None or int(host_port["port"]) > _MAX_PORT
+    # leaving `user:password-prefix`. A valid port reads as host:port instead,
+    # so a password whose prefix is a port number goes undetected.
+    try:
+        return parsed.port is None
+    except ValueError:
+        return True
 
 
 def _redact_log_source(log_file: str) -> str:
