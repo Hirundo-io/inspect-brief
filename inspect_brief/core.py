@@ -114,6 +114,7 @@ OutputEntry = TypedDict(
         "Metric": str,
         "Score": float | str,
         "Runtime (sec)": int | str,
+        "Model": str,
     },
 )
 
@@ -704,6 +705,9 @@ def prepare_log_results(
         log.stats.completed_at,
     )
     created = log.eval.created or log.stats.started_at or "N/A"
+    model_name = (log.eval.metadata or {}).get("model_name")
+    display_name = model_name.strip() if isinstance(model_name, str) else ""
+    model = display_name or log.eval.model
 
     results = [
         OutputEntry(
@@ -714,6 +718,7 @@ def prepare_log_results(
                 "Metric": score_name,
                 "Score": score_value,
                 "Runtime (sec)": runtime,
+                "Model": model,
             },
         )
         for score_name, score_value in score_values(log, target_metrics).items()
@@ -937,6 +942,21 @@ def inspect_existing_results(
         ) from error
 
 
+def _has_csv_formula_prefix(value: str) -> bool:
+    """Identify the same formula prefixes as Platform's CSV writer.
+
+    Args:
+        value: The CSV text to check.
+
+    Returns:
+        Whether the text starts with a control marker or a formula marker.
+    """
+    # The Unicode escapes are the full-width forms of =, +, -, and @.
+    return value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(
+        ("=", "+", "-", "@", "\uff1d", "\uff0b", "\uff0d", "\uff20"),
+    )
+
+
 def sanitize_csv_value(value: object) -> object:
     """Prevent spreadsheet applications from interpreting CSV cells as formulas.
 
@@ -947,7 +967,7 @@ def sanitize_csv_value(value: object) -> object:
         The original value, or a string prefixed with an apostrophe when it
         begins with a spreadsheet formula marker.
     """
-    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+    if isinstance(value, str) and _has_csv_formula_prefix(value):
         return f"'{value}"
     return value
 
@@ -962,7 +982,7 @@ def desanitize_csv_value(value: str) -> str:
         The value without the apostrophe that `sanitize_csv_value` prepends to
         spreadsheet formula markers.
     """
-    if value.startswith("'") and value[1:2] in {"=", "+", "-", "@"}:
+    if value.startswith("'") and _has_csv_formula_prefix(value[1:]):
         return value[1:]
     return value
 
@@ -1022,7 +1042,8 @@ def _rewrite_csv_atomically(
         existing_rows: Migrated rows from the current destination.
         results: Newly prepared rows to append after the migrated rows.
     """
-    destination = Path(csv_path)
+    # Replace the target rather than a symlink passed as the output path.
+    destination = Path(csv_path).resolve()
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(

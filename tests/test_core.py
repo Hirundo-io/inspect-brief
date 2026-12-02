@@ -110,6 +110,45 @@ def test_export_results_filters_tasks(tmp_path: Path) -> None:
     assert all("task-c" not in row for row in rows)
 
 
+def test_export_results_adds_model_to_existing_csv(tmp_path: Path) -> None:
+    csv_path = tmp_path / "brief.csv"
+    legacy_header = "Created,Run ID,Benchmark,Metric,Score,Runtime (sec)"
+    legacy_row = "2026-08-26T12:00:00+00:00,old-run,task-a,accuracy,1.0000,2"
+    csv_path.write_text(f"{legacy_header}\n{legacy_row}\n", encoding="utf-8")
+    cases: list[tuple[str, dict[str, object] | None, str]] = [
+        ("provider/base-a", None, "provider/base-a"),
+        ("provider/base-a", {"model_name": " Unlearned A "}, "Unlearned A"),
+        ("provider/base-b", {}, "provider/base-b"),
+        ("provider/base-b", {"model_name": ""}, "provider/base-b"),
+        ("provider/base-b", {"model_name": " \t "}, "provider/base-b"),
+        ("provider/base-b", {"model_name": 42}, "provider/base-b"),
+        ("provider/base-b", {"model_name": " =1+1"}, "'=1+1"),
+        ("provider/base-b", {"model_name": " \uff1d1+1 "}, "'\uff1d1+1"),
+        ("provider/base-b", {"model_name": "\uff0b1"}, "'\uff0b1"),
+        ("provider/base-b", {"model_name": "\uff0d1"}, "'\uff0d1"),
+        ("provider/base-b", {"model_name": "\uff20name"}, "'\uff20name"),
+        ("  \uff1d1+1", None, "'  \uff1d1+1"),
+        ("\tprovider/base-b", None, "'\tprovider/base-b"),
+    ]
+    logs: list[EvalLog] = []
+    for index, (model, metadata, _) in enumerate(cases):
+        log = evaluation_log("task-a", f"run-{index}", 1.0)
+        log.eval.model = model
+        log.eval.metadata = metadata
+        logs.append(log)
+
+    row_count = export_results(logs=logs, csv_path=str(csv_path), log_progress=False)
+
+    assert row_count == len(cases)
+    with csv_path.open(encoding="utf-8", newline="") as csv_file:
+        header, old_row, *new_rows = csv.reader(csv_file)
+    assert header == [*legacy_header.split(","), "Model"]
+    assert old_row == [*legacy_row.split(","), "N/A"]
+    assert [(row[1], row[-1]) for row in new_rows] == [
+        (f"run-{index}", expected) for index, (_, _, expected) in enumerate(cases)
+    ]
+
+
 @pytest.mark.parametrize(
     "run_id",
     [
@@ -118,6 +157,7 @@ def test_export_results_filters_tasks(tmp_path: Path) -> None:
         pytest.param("+run-2", id="plus"),
         pytest.param("-run-3", id="minus"),
         pytest.param("@run-4", id="at"),
+        pytest.param("  \uff20run-5", id="full-width-after-whitespace"),
     ],
 )
 def test_export_results_skips_existing_run_ids(tmp_path: Path, run_id: str) -> None:
@@ -853,6 +893,37 @@ def test_export_escapes_formula_cells_and_migrates_header_only_csv(
     rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
     assert len(rows) == 1
     assert rows[0]["Benchmark"] == "'=task-a"
+
+
+def test_header_migration_updates_symlink_target(tmp_path: Path) -> None:
+    target_dir = tmp_path / "results"
+    target_dir.mkdir()
+    target = target_dir / "legacy.csv"
+    target.write_text(
+        "Created,Run ID,Benchmark,Metric,Score,Runtime (sec)\n"
+        "2026-08-26T12:00:00+00:00,old-run,task-a,accuracy,1.0000,2\n",
+        encoding="utf-8",
+    )
+    csv_path = tmp_path / "brief.csv"
+    relative_target = target.relative_to(tmp_path)
+    csv_path.symlink_to(relative_target)
+
+    assert (
+        export_results(
+            logs=[evaluation_log("task-a", "new-run", 1.0)],
+            csv_path=str(csv_path),
+            log_progress=False,
+        )
+        == 1
+    )
+
+    assert csv_path.readlink() == relative_target
+    with target.open(encoding="utf-8", newline="") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    assert [(row["Run ID"], row["Model"]) for row in rows] == [
+        ("old-run", "N/A"),
+        ("new-run", "test"),
+    ]
 
 
 def test_skip_existing_rejects_legacy_rows_without_run_id(tmp_path: Path) -> None:
